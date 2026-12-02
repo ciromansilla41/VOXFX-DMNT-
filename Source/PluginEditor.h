@@ -1,5 +1,6 @@
 #pragma once
 #include "PluginProcessor.h"
+#include "FxChain.h"
 #include <functional>
 #include <vector>
 
@@ -27,6 +28,8 @@ struct VaivenLookAndFeel : public juce::LookAndFeel_V4
     VaivenLookAndFeel();
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos,
                            float startAngle, float endAngle, juce::Slider&) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float sliderPos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int) override { return ui::font (12.5f, true); }
     void drawComboBox (juce::Graphics&, int w, int h, bool isDown, int bx, int by, int bw, int bh, juce::ComboBox&) override;
@@ -52,6 +55,13 @@ private:
 };
 
 //==============================================================================
+struct Marker
+{
+    double pos = 0.0;        // 0..1 sobre el ancho de la onda
+    bool active = false;     // true = aca se inserta un corte
+    bool manual = false;     // agregado a mano (clic derecho)
+};
+
 class WaveView : public juce::Component
 {
 public:
@@ -59,16 +69,26 @@ public:
 
     void setAudio (std::shared_ptr<juce::AudioBuffer<float>> a);
     void setHint (const juce::String& s) { hint = s; repaint(); }
+    void setInfo (const juce::String& s) { info = s; repaint(); }
     void setSampleRate (double sr) { sampleRate = sr; }
     void setBpm (double b) { bpm = b; }
+    void setSnap (bool b) { snap = b; }
     void setPlayhead (float norm);               // <0 = oculto
+
     bool hasSelection() const { return selEnd - selStart > 0.002; }
     double getSelStart() const { return selStart; }
     double getSelEnd() const { return selEnd; }
     void clearSelection() { selStart = selEnd = 0.0; repaint(); }
 
+    // marcadores de silaba
+    void setAutoMarkers (const std::vector<double>& norm);   // conserva los manuales y los activos cercanos
+    void clearMarkers() { markers.clear(); repaint(); }
+    const std::vector<Marker>& getMarkers() const { return markers; }
+    int countActiveInSelection() const;
+
     std::function<void()> onSelectionChanged;    // mientras arrastra
     std::function<void()> onSelectionFinished;   // al soltar
+    std::function<void()> onMarkersChanged;      // se activo/desactivo/agrego/quito un marcador
 
     void paint (juce::Graphics&) override;
     void resized() override { rebuildPeaks(); }
@@ -80,16 +100,24 @@ public:
 private:
     void rebuildPeaks();
     double xToNorm (int x) const { return juce::jlimit (0.0, 1.0, (double) x / (double) juce::jmax (1, getWidth())); }
+    int findMarker (int x) const;
+    double snapNorm (double x) const;
+    void selectSegmentAt (double x);
+    void deactivateAll() { for (auto& m : markers) m.active = false; }
+    bool insideSelection (double pos) const { return hasSelection() && pos > selStart && pos < selEnd; }
 
     bool selectable;
     std::shared_ptr<juce::AudioBuffer<float>> audio;
     std::vector<std::pair<float, float>> peaks;
     float viewGain = 1.0f;
+    std::vector<Marker> markers;
     double selStart = 0.0, selEnd = 0.0;
-    enum class Drag { None, New, Left, Right, Move } drag = Drag::None;
+    enum class Drag { None, New, Left, Right, Move, MarkerClick } drag = Drag::None;
     double dragAnchor = 0.0, moveOffset = 0.0;
+    int downX = 0, markerIdx = -1;
+    bool moved = false, snap = true;
     float playhead = -1.0f;
-    juce::String hint;
+    juce::String hint, info;
     double sampleRate = 44100.0, bpm = 120.0;
 };
 
@@ -123,10 +151,17 @@ public:
 
 private:
     void timerCallback() override;
-    void parameterChanged (const juce::String&, float) override { needsRender.store (true); }
+    void parameterChanged (const juce::String& id, float) override
+    {
+        if (id == "sens") needsMarkers.store (true);
+        needsRender.store (true);
+    }
 
     void toggleCapture();
+    void refreshMarkers();
     void renderNow();
+    void showTab (int tab);
+    vaiven::FxSettings readFx() const;
     bool writeWav (const juce::File&) const;
     juce::File prepareDragFile();
     void saveWavAs();
@@ -139,24 +174,32 @@ private:
     WaveView sourceView { true };
     WaveView resultView { false };
 
-    juce::ComboBox presetBox, styleBox, pitchBox, divisionBox, capLenBox;
+    juce::ComboBox presetBox, styleBox, divisionBox, pitchBox, reverseBox, capLenBox, fxTargetBox;
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, captureBtn { "CAPTURAR" },
-                     listenBtn { "ESCUCHAR" }, loopBtn { "LOOP" }, saveBtn { "GUARDAR" }, diceBtn { "DADO" };
-    juce::Slider chopsKnob, semisKnob, decayKnob;
+                     listenBtn { "ESCUCHAR" }, loopBtn { "LOOP" }, saveBtn { "GUARDAR" }, diceBtn { "DADO" },
+                     tabCutsBtn { "CORTES" }, tabFxBtn { "FX" },
+                     edgeBtn { "EN BORDE" }, snapBtn { "IMAN" };
+    juce::Slider chopsKnob, semisKnob, decayKnob, sensKnob;
+    juce::TextButton fxBtn[8];
+    juce::Slider fxSlider[8];
     juce::Label bpmLabel;
     DragWavButton dragBtn;
 
     using CA = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
     using SA = juce::AudioProcessorValueTreeState::SliderAttachment;
-    std::unique_ptr<CA> styleAtt, pitchAtt, divAtt, capAtt;
-    std::unique_ptr<SA> chopsAtt, semisAtt, decayAtt;
+    using BA = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    std::unique_ptr<CA> styleAtt, divAtt, pitchAtt, revAtt, capAtt, fxTargetAtt;
+    std::unique_ptr<SA> chopsAtt, semisAtt, decayAtt, sensAtt, fxAmtAtt[8];
+    std::unique_ptr<BA> edgeAtt, snapAtt, fxOnAtt[8];
 
-    struct Caption { juce::String text; juce::Rectangle<int> r; juce::Justification j; };
+    struct Caption { juce::String text; juce::Rectangle<int> r; juce::Justification j; int panel; };
     std::vector<Caption> captions;
+    std::vector<juce::Component*> cutsPanel, fxPanel;
+    int currentTab = 0;
 
     bool frozen = false;
     int liveTick = 0;
-    std::atomic<bool> needsRender { false };
+    std::atomic<bool> needsRender { false }, needsMarkers { false };
     std::shared_ptr<juce::AudioBuffer<float>> frozenAudio, resultAudio;
     double frozenSampleRate = 44100.0;
     std::unique_ptr<juce::FileChooser> chooser;

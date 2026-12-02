@@ -27,7 +27,7 @@ VaivenLookAndFeel::VaivenLookAndFeel()
 void VaivenLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
                                           float startAngle, float endAngle, Slider&)
 {
-    auto b = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (6.0f);
+    auto b = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (4.0f);
     const float r = jmin (b.getWidth(), b.getHeight()) * 0.5f;
     const auto c = b.getCentre();
     const float angle = startAngle + pos * (endAngle - startAngle);
@@ -42,7 +42,7 @@ void VaivenLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int 
     g.setColour (ui::accent);
     g.strokePath (val, PathStrokeType (4.0f, PathStrokeType::curved, PathStrokeType::rounded));
 
-    const float kr = r - 9.0f;
+    const float kr = r - 8.0f;
     g.setGradientFill (ColourGradient (ui::panel2.brighter (0.15f), c.x, c.y - kr, ui::panel, c.x, c.y + kr, false));
     g.fillEllipse (c.x - kr, c.y - kr, kr * 2.0f, kr * 2.0f);
     g.setColour (ui::line);
@@ -53,6 +53,23 @@ void VaivenLookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int 
     p.applyTransform (AffineTransform::rotation (angle).translated (c.x, c.y));
     g.setColour (ui::accentHi);
     g.fillPath (p);
+}
+
+void VaivenLookAndFeel::drawLinearSlider (Graphics& g, int x, int y, int w, int h, float sliderPos, float, float,
+                                          Slider::SliderStyle style, Slider& s)
+{
+    if (style != Slider::LinearHorizontal)
+    {
+        LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, sliderPos, 0.0f, 0.0f, style, s);
+        return;
+    }
+    const float cy = (float) y + (float) h * 0.5f;
+    g.setColour (ui::line);
+    g.fillRoundedRectangle ((float) x, cy - 2.0f, (float) w, 4.0f, 2.0f);
+    g.setColour (s.isEnabled() ? ui::accent : ui::dim);
+    g.fillRoundedRectangle ((float) x, cy - 2.0f, jmax (0.0f, sliderPos - (float) x), 4.0f, 2.0f);
+    g.setColour (ui::accentHi);
+    g.fillEllipse (sliderPos - 6.0f, cy - 6.0f, 12.0f, 12.0f);
 }
 
 void VaivenLookAndFeel::drawButtonBackground (Graphics& g, Button& b, const Colour&, bool highlighted, bool down)
@@ -124,7 +141,6 @@ void SpectrumView::tick()
         for (int k = k0; k < k1; ++k) m = jmax (m, data[(size_t) k]);
 
         const float db = Decibels::gainToDecibels (m / (N * 0.25f), -100.0f);
-        // pequena inclinacion (+3 dB/oct aprox) para que los agudos se vean
         const float tilt = (float) (3.0 * std::log2 (f0 / 1000.0));
         const float v = jmap (jlimit (-85.0f, -5.0f, db + tilt), -85.0f, -5.0f, 0.0f, 1.0f);
 
@@ -142,7 +158,6 @@ void SpectrumView::paint (Graphics& g)
     auto area = r.reduced (10.0f, 8.0f);
     area.removeFromBottom (12.0f);
 
-    // grilla
     g.setColour (ui::line.withAlpha (0.55f));
     for (double f : { 100.0, 1000.0, 10000.0 })
     {
@@ -179,7 +194,7 @@ void SpectrumView::paint (Graphics& g)
 }
 
 //==============================================================================
-// Onda
+// Onda con marcadores de silaba
 //==============================================================================
 WaveView::WaveView (bool sel) : selectable (sel) {}
 
@@ -223,10 +238,69 @@ void WaveView::rebuildPeaks()
         peaks[(size_t) x] = { lo, hi };
     }
 
-    // solo para dibujar: escala para que la onda ocupe el alto (sin amplificar ruido de fondo)
     float maxAbs = 0.0f;
     for (auto& pk : peaks) maxAbs = jmax (maxAbs, std::abs (pk.first), std::abs (pk.second));
     viewGain = 0.95f / jmax (maxAbs, 0.02f);
+}
+
+void WaveView::setAutoMarkers (const std::vector<double>& norm)
+{
+    std::vector<Marker> out;
+    for (auto& m : markers) if (m.manual) out.push_back (m);
+
+    for (double pos : norm)
+    {
+        Marker nm; nm.pos = pos; nm.manual = false;
+        for (auto& old : markers)
+            if (! old.manual && std::abs (old.pos - pos) < 0.003 && old.active) { nm.active = true; break; }
+        out.push_back (nm);
+    }
+    std::sort (out.begin(), out.end(), [] (const Marker& a, const Marker& b) { return a.pos < b.pos; });
+    markers = std::move (out);
+    repaint();
+}
+
+int WaveView::countActiveInSelection() const
+{
+    int n = 0;
+    for (auto& m : markers) if (m.active && insideSelection (m.pos)) ++n;
+    return n;
+}
+
+int WaveView::findMarker (int x) const
+{
+    int best = -1; float bd = 7.0f;
+    for (size_t i = 0; i < markers.size(); ++i)
+    {
+        const float d = std::abs ((float) (markers[i].pos * (double) getWidth()) - (float) x);
+        if (d < bd) { bd = d; best = (int) i; }
+    }
+    return best;
+}
+
+double WaveView::snapNorm (double x) const
+{
+    if (! snap || markers.empty()) return x;
+    const double tol = 12.0 / (double) jmax (1, getWidth());
+    double best = x, bd = tol;
+    for (auto& m : markers)
+    {
+        const double d = std::abs (m.pos - x);
+        if (d < bd) { bd = d; best = m.pos; }
+    }
+    return best;
+}
+
+void WaveView::selectSegmentAt (double x)
+{
+    double lo = 0.0, hi = 1.0;
+    for (auto& m : markers)
+    {
+        if (m.pos <= x) lo = m.pos;
+        else { hi = m.pos; break; }
+    }
+    selStart = lo; selEnd = hi;
+    deactivateAll();
 }
 
 void WaveView::paint (Graphics& g)
@@ -272,18 +346,66 @@ void WaveView::paint (Graphics& g)
             g.drawRect (sr, 1.5f);
             g.fillRect (sx0 - 2.0f, r.getY() + 2.0f, 4.0f, r.getHeight() - 4.0f);
             g.fillRect (sx1 - 2.0f, r.getY() + 2.0f, 4.0f, r.getHeight() - 4.0f);
+        }
 
-            if (audio != nullptr)
+        // marcadores de silaba
+        if (selectable)
+        {
+            for (auto& m : markers)
             {
-                const double secs = (selEnd - selStart) * audio->getNumSamples() / sampleRate;
-                const double beats = secs * bpm / 60.0;
-                g.setColour (ui::text);
-                g.setFont (ui::font (11.5f, true));
-                g.drawText (String (secs, 2) + " s  |  " + String (beats, 2) + " beats",
-                            Rectangle<float> (jmax (r.getX() + 4.0f, sx0 + 6.0f), r.getBottom() - 20.0f, 160.0f, 16.0f),
-                            Justification::left);
+                const float x = (float) (m.pos * (double) getWidth());
+                const bool inSel = sel && insideSelection (m.pos);
+                const float top = r.getY() + 3.0f;
+
+                if (m.active && inSel)
+                {
+                    g.setColour (ui::accentHi);
+                    g.fillRect (x - 1.0f, top, 2.0f, r.getHeight() - 6.0f);
+                    Path t; t.addTriangle (x - 6.0f, top, x + 6.0f, top, x, top + 10.0f);
+                    g.fillPath (t);
+                    g.setColour (Colours::white);
+                    g.setFont (ui::font (9.5f, true));
+                    g.drawText ("E E", Rectangle<float> (x + 5.0f, top, 30.0f, 12.0f), Justification::left);
+                }
+                else
+                {
+                    g.setColour (Colours::white.withAlpha (inSel ? 0.55f : (m.manual ? 0.55f : 0.28f)));
+                    g.drawVerticalLine ((int) x, top + 8.0f, r.getBottom() - 4.0f);
+                    Path t; t.addTriangle (x - 4.0f, top, x + 4.0f, top, x, top + 7.0f);
+                    g.fillPath (t);
+                }
             }
         }
+
+        if (sel && audio != nullptr)
+        {
+            const double secs = (selEnd - selStart) * audio->getNumSamples() / sampleRate;
+            const double beats = secs * bpm / 60.0;
+            g.setColour (ui::text);
+            g.setFont (ui::font (11.5f, true));
+            g.drawText (String (secs, 2) + " s  |  " + String (beats, 2) + " beats  |  " + String (countActiveInSelection()) + " puntos",
+                        Rectangle<float> (jmax (r.getX() + 4.0f, sx0 + 6.0f), r.getBottom() - 20.0f, 260.0f, 16.0f),
+                        Justification::left);
+        }
+
+        if (selectable && ! sel)
+        {
+            g.setColour (ui::dim.withAlpha (0.85f));
+            g.setFont (ui::font (10.0f));
+            g.drawText ("clic: elegir silaba   |   arrastrar: rango   |   clic en marcador: tartamudeo ahi   |   clic derecho: agregar / quitar marcador",
+                        r.reduced (10.0f, 3.0f), Justification::bottomRight);
+        }
+    }
+
+    if (info.isNotEmpty())
+    {
+        g.setFont (ui::font (10.5f, true));
+        const float tw = (float) ui::font (10.5f, true).getStringWidth (info) + 14.0f;
+        Rectangle<float> pill (r.getX() + 8.0f, r.getY() + 5.0f, tw, 16.0f);
+        g.setColour (ui::bg.withAlpha (0.8f));
+        g.fillRoundedRectangle (pill, 5.0f);
+        g.setColour (ui::accentHi);
+        g.drawText (info, pill, Justification::centred);
     }
 
     if (playhead >= 0.0f)
@@ -298,7 +420,9 @@ void WaveView::mouseMove (const MouseEvent& e)
     if (! selectable || audio == nullptr) return;
     const double x = (double) e.x / jmax (1, getWidth());
     const double tol = 7.0 / jmax (1, getWidth());
-    if (hasSelection() && (std::abs (x - selStart) < tol || std::abs (x - selEnd) < tol))
+    if (findMarker (e.x) >= 0)
+        setMouseCursor (MouseCursor::PointingHandCursor);
+    else if (hasSelection() && (std::abs (x - selStart) < tol || std::abs (x - selEnd) < tol))
         setMouseCursor (MouseCursor::LeftRightResizeCursor);
     else if (hasSelection() && x > selStart && x < selEnd)
         setMouseCursor (MouseCursor::DraggingHandCursor);
@@ -308,32 +432,64 @@ void WaveView::mouseMove (const MouseEvent& e)
 
 void WaveView::mouseDown (const MouseEvent& e)
 {
+    drag = Drag::None;
     if (! selectable || audio == nullptr) return;
+
+    // clic derecho: agregar / quitar marcador
+    if (e.mods.isPopupMenu())
+    {
+        const int mi = findMarker (e.x);
+        if (mi >= 0)
+        {
+            if (markers[(size_t) mi].manual) markers.erase (markers.begin() + mi);
+            else markers[(size_t) mi].active = false;
+        }
+        else
+        {
+            Marker m; m.pos = xToNorm (e.x); m.manual = true; m.active = insideSelection (m.pos);
+            markers.push_back (m);
+            std::sort (markers.begin(), markers.end(), [] (const Marker& a, const Marker& b) { return a.pos < b.pos; });
+        }
+        repaint();
+        if (onMarkersChanged) onMarkersChanged();
+        return;
+    }
+
+    downX = e.x; moved = false;
     const double x = xToNorm (e.x);
     const double tol = 7.0 / jmax (1, getWidth());
 
-    if (hasSelection() && std::abs (x - selStart) < tol)      drag = Drag::Left;
-    else if (hasSelection() && std::abs (x - selEnd) < tol)   drag = Drag::Right;
-    else if (hasSelection() && x > selStart && x < selEnd)    { drag = Drag::Move; moveOffset = x - selStart; }
-    else                                                      { drag = Drag::New; dragAnchor = x; selStart = selEnd = x; }
-    repaint();
+    const int mi = findMarker (e.x);
+    if (mi >= 0 && insideSelection (markers[(size_t) mi].pos))   { drag = Drag::MarkerClick; markerIdx = mi; }
+    else if (hasSelection() && std::abs (x - selStart) < tol)    drag = Drag::Left;
+    else if (hasSelection() && std::abs (x - selEnd) < tol)      drag = Drag::Right;
+    else if (hasSelection() && x > selStart && x < selEnd)       { drag = Drag::Move; moveOffset = x - selStart; }
+    else                                                         { drag = Drag::New; dragAnchor = x; }
 }
 
 void WaveView::mouseDrag (const MouseEvent& e)
 {
-    if (! selectable || drag == Drag::None) return;
-    const double x = xToNorm (e.x);
+    if (! selectable || drag == Drag::None || drag == Drag::MarkerClick) return;
+    if (! moved && std::abs (e.x - downX) <= 3) return;
+    moved = true;
 
+    const double x = xToNorm (e.x);
     switch (drag)
     {
-        case Drag::New:   selStart = jmin (dragAnchor, x); selEnd = jmax (dragAnchor, x); break;
-        case Drag::Left:  selStart = jmin (x, selEnd - 0.002); break;
-        case Drag::Right: selEnd = jmax (x, selStart + 0.002); break;
+        case Drag::New:
+        {
+            const double a = snapNorm (dragAnchor), b = snapNorm (x);
+            selStart = jmin (a, b); selEnd = jmax (a, b);
+            deactivateAll();
+            break;
+        }
+        case Drag::Left:  selStart = jmin (snapNorm (x), selEnd - 0.002); break;
+        case Drag::Right: selEnd = jmax (snapNorm (x), selStart + 0.002); break;
         case Drag::Move:
         {
             const double len = selEnd - selStart;
-            selStart = jlimit (0.0, 1.0 - len, x - moveOffset);
-            selEnd = selStart + len;
+            selStart = jlimit (0.0, 1.0 - len, snapNorm (x - moveOffset));
+            selEnd = jmin (1.0, selStart + len);
             break;
         }
         default: break;
@@ -342,10 +498,30 @@ void WaveView::mouseDrag (const MouseEvent& e)
     if (onSelectionChanged) onSelectionChanged();
 }
 
-void WaveView::mouseUp (const MouseEvent&)
+void WaveView::mouseUp (const MouseEvent& e)
 {
     if (! selectable || drag == Drag::None) return;
+    const Drag d = drag;
     drag = Drag::None;
+
+    if (d == Drag::MarkerClick)
+    {
+        if (markerIdx >= 0 && markerIdx < (int) markers.size())
+            markers[(size_t) markerIdx].active = ! markers[(size_t) markerIdx].active;
+        repaint();
+        if (onMarkersChanged) onMarkersChanged();
+        return;
+    }
+
+    if (! moved)
+    {
+        // clic simple: elige la silaba (entre dos marcadores)
+        selectSegmentAt (xToNorm (e.x));
+        repaint();
+        if (hasSelection() && onSelectionFinished) onSelectionFinished();
+        return;
+    }
+
     if (! hasSelection()) { selStart = selEnd = 0.0; repaint(); return; }
     if (onSelectionFinished) onSelectionFinished();
 }
@@ -363,7 +539,6 @@ void DragWavButton::paint (Graphics& g)
     g.setColour (on ? (hover ? Colours::white : ui::accentHi) : ui::line);
     g.drawRoundedRectangle (r, 10.0f, 1.5f);
 
-    // icono de archivo
     auto icon = Rectangle<float> (r.getX() + 16.0f, r.getCentreY() - 20.0f, 32.0f, 40.0f);
     g.setColour (on ? Colours::white : ui::dim);
     g.drawRoundedRectangle (icon, 4.0f, 1.8f);
@@ -374,7 +549,7 @@ void DragWavButton::paint (Graphics& g)
     g.drawText ("ARRASTRAR WAV", r.withTrimmedLeft (58.0f).withTrimmedBottom (r.getHeight() * 0.35f), Justification::centredLeft);
     g.setFont (ui::font (11.0f));
     g.setColour (on ? Colours::white.withAlpha (0.8f) : ui::dim);
-    g.drawText (on ? "agarra y soltalo en el Playlist" : "elegi una parte primero",
+    g.drawText (on ? "agarralo y soltalo en el Playlist" : "elegi una silaba primero",
                 r.withTrimmedLeft (58.0f).withTrimmedTop (r.getHeight() * 0.55f), Justification::centredLeft);
 }
 
@@ -393,18 +568,28 @@ void DragWavButton::mouseDrag (const MouseEvent& e)
 //==============================================================================
 // Editor
 //==============================================================================
+static void styleKnob (Slider& s)
+{
+    s.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    s.setTextBoxStyle (Slider::TextBoxBelow, false, 64, 18);
+    s.setRotaryParameters (MathConstants<float>::pi * 1.2f, MathConstants<float>::pi * 2.8f, true);
+    s.setColour (Slider::textBoxTextColourId, ui::text);
+    s.setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+    s.setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
+    s.setColour (Slider::textBoxHighlightColourId, ui::accentLo);
+}
+
 VaivenEditor::VaivenEditor (VaivenProcessor& p)
     : AudioProcessorEditor (&p), proc (p), spectrum (p)
 {
     setLookAndFeel (&lnf);
-    setSize (920, 625);
+    setSize (920, 665);
 
     addAndMakeVisible (spectrum);
     addAndMakeVisible (sourceView);
     addAndMakeVisible (resultView);
-
     sourceView.setHint ("Reproduci la cancion: aca aparece lo ultimo que sono");
-    resultView.setHint ("Resultado del chop");
+    resultView.setHint ("Resultado");
 
     // presets
     {
@@ -420,50 +605,94 @@ VaivenEditor::VaivenEditor (VaivenProcessor& p)
     addAndMakeVisible (presetBox);
     addAndMakeVisible (prevBtn);
     addAndMakeVisible (nextBtn);
+    addAndMakeVisible (diceBtn);
     prevBtn.onClick = [this] { stepPreset (-1); };
     nextBtn.onClick = [this] { stepPreset (+1); };
 
-    // combos de parametros
-    styleBox.addItemList ({ "Vaiven", "Stutter", "Reverse Echo", "Reverse Swell", "Shuffle", "Gate Chop" }, 1);
+    // combos
+    styleBox.addItemList ({ "Tartamudeo", "Eco final", "Reversa", "Vaiven", "Shuffle", "Gate" }, 1);
     pitchBox.addItemList ({ "Normal", "Arriba", "Abajo", "Escalera arriba", "Escalera abajo", "Alternado", "Aleatorio" }, 1);
+    reverseBox.addItemList ({ "Ninguna", "Alternadas", "Ultima", "Todas" }, 1);
     {
         StringArray d; for (auto& x : vaiven::divisions()) d.add (x.name);
         divisionBox.addItemList (d, 1);
     }
     capLenBox.addItemList ({ "4 s", "8 s", "16 s", "30 s" }, 1);
-    for (auto* c : { &styleBox, &pitchBox, &divisionBox, &capLenBox }) addAndMakeVisible (c);
+    fxTargetBox.addItemList ({ "Todo", "Solo los cortes", "Solo la voz original" }, 1);
 
-    styleAtt = std::make_unique<CA> (proc.apvts, "style", styleBox);
-    pitchAtt = std::make_unique<CA> (proc.apvts, "pitchMode", pitchBox);
-    divAtt   = std::make_unique<CA> (proc.apvts, "division", divisionBox);
-    capAtt   = std::make_unique<CA> (proc.apvts, "capLen", capLenBox);
+    addAndMakeVisible (capLenBox);
+    for (auto* c : { &styleBox, &divisionBox, &pitchBox, &reverseBox }) { addChildComponent (c); cutsPanel.push_back (c); }
+    addChildComponent (fxTargetBox); fxPanel.push_back (&fxTargetBox);
 
-    // knobs
-    for (auto* s : { &chopsKnob, &semisKnob, &decayKnob })
+    styleAtt    = std::make_unique<CA> (proc.apvts, "style", styleBox);
+    divAtt      = std::make_unique<CA> (proc.apvts, "division", divisionBox);
+    pitchAtt    = std::make_unique<CA> (proc.apvts, "pitchMode", pitchBox);
+    revAtt      = std::make_unique<CA> (proc.apvts, "reverseMode", reverseBox);
+    capAtt      = std::make_unique<CA> (proc.apvts, "capLen", capLenBox);
+    fxTargetAtt = std::make_unique<CA> (proc.apvts, "fxTarget", fxTargetBox);
+
+    // perillas del panel CORTES
+    for (auto* s : { &chopsKnob, &semisKnob, &decayKnob, &sensKnob })
     {
-        s->setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
-        s->setTextBoxStyle (Slider::TextBoxBelow, false, 70, 18);
-        s->setRotaryParameters (MathConstants<float>::pi * 1.2f, MathConstants<float>::pi * 2.8f, true);
-        s->setColour (Slider::textBoxTextColourId, ui::text);
-        s->setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
-        s->setColour (Slider::textBoxBackgroundColourId, Colours::transparentBlack);
-        s->setColour (Slider::textBoxHighlightColourId, ui::accentLo);
-        addAndMakeVisible (s);
+        styleKnob (*s);
+        addChildComponent (s);
+        cutsPanel.push_back (s);
     }
     chopsAtt = std::make_unique<SA> (proc.apvts, "chops", chopsKnob);
     semisAtt = std::make_unique<SA> (proc.apvts, "semis", semisKnob);
     decayAtt = std::make_unique<SA> (proc.apvts, "decay", decayKnob);
-    // el attachment pisa las funciones de texto: se definen despues
+    sensAtt  = std::make_unique<SA> (proc.apvts, "sens", sensKnob);
     semisKnob.textFromValueFunction = [] (double v) { return String (juce::roundToInt (v)) + " st"; };
     decayKnob.textFromValueFunction = [] (double v) { return String (juce::roundToInt (v * 100.0)) + " %"; };
-    for (auto* s : { &semisKnob, &decayKnob }) s->updateText();
+    sensKnob.textFromValueFunction  = [] (double v) { return String (juce::roundToInt (v * 100.0)) + " %"; };
+    for (auto* s : { &semisKnob, &decayKnob, &sensKnob }) s->updateText();
 
-    // botones
-    for (auto* b : { &captureBtn, &listenBtn, &loopBtn, &saveBtn, &diceBtn }) addAndMakeVisible (b);
+    for (auto* b : { &edgeBtn, &snapBtn })
+    {
+        b->setClickingTogglesState (true);
+        addChildComponent (b);
+        cutsPanel.push_back (b);
+    }
+    edgeAtt = std::make_unique<BA> (proc.apvts, "edge", edgeBtn);
+    snapAtt = std::make_unique<BA> (proc.apvts, "snap", snapBtn);
+    edgeBtn.setTooltip ("Pone tambien un corte al borde de la seleccion (al inicio; en Eco final, al final)");
+    snapBtn.setTooltip ("La seleccion se pega a los marcadores de silaba");
+
+    // panel FX
+    for (int i = 0; i < 8; ++i)
+    {
+        const String id (vaiven::fxIds()[i]);
+        fxBtn[i].setButtonText (vaiven::fxLabels()[i]);
+        fxBtn[i].setClickingTogglesState (true);
+        addChildComponent (fxBtn[i]); fxPanel.push_back (&fxBtn[i]);
+
+        fxSlider[i].setSliderStyle (Slider::LinearHorizontal);
+        fxSlider[i].setTextBoxStyle (Slider::TextBoxRight, false, 44, 20);
+        fxSlider[i].setColour (Slider::textBoxTextColourId, ui::text);
+        fxSlider[i].setColour (Slider::textBoxOutlineColourId, Colours::transparentBlack);
+        addChildComponent (fxSlider[i]); fxPanel.push_back (&fxSlider[i]);
+
+        fxOnAtt[i]  = std::make_unique<BA> (proc.apvts, "fx_" + id + "_on", fxBtn[i]);
+        fxAmtAtt[i] = std::make_unique<SA> (proc.apvts, "fx_" + id + "_amt", fxSlider[i]);
+        fxSlider[i].textFromValueFunction = [] (double v) { return String (juce::roundToInt (v * 100.0)) + " %"; };
+        fxSlider[i].updateText();
+    }
+
+    // pestanas
+    for (auto* b : { &tabCutsBtn, &tabFxBtn })
+    {
+        b->setClickingTogglesState (true);
+        b->setRadioGroupId (1);
+        addAndMakeVisible (b);
+    }
+    tabCutsBtn.onClick = [this] { showTab (0); };
+    tabFxBtn.onClick   = [this] { showTab (1); };
+
+    // botones principales
+    for (auto* b : { &captureBtn, &listenBtn, &loopBtn, &saveBtn }) addAndMakeVisible (b);
     listenBtn.setClickingTogglesState (true);
     loopBtn.setClickingTogglesState (true);
     loopBtn.setToggleState (true, dontSendNotification);
-    captureBtn.setClickingTogglesState (false);
 
     captureBtn.onClick = [this] { toggleCapture(); };
     listenBtn.onClick = [this]
@@ -475,7 +704,6 @@ VaivenEditor::VaivenEditor (VaivenProcessor& p)
     saveBtn.onClick = [this] { saveWavAs(); };
     diceBtn.onClick = [this] { proc.setParamPlain ("seed", (float) Random::getSystemRandom().nextInt (Range<int> (1, 1000))); };
 
-    // drag wav
     addAndMakeVisible (dragBtn);
     dragBtn.getFile = [this] { return prepareDragFile(); };
 
@@ -484,28 +712,50 @@ VaivenEditor::VaivenEditor (VaivenProcessor& p)
     bpmLabel.setColour (Label::textColourId, ui::accentHi);
     addAndMakeVisible (bpmLabel);
 
+    // interaccion con la onda
     sourceView.onSelectionChanged = [this] { needsRender.store (true); };
+    sourceView.onMarkersChanged   = [this] { needsRender.store (true); };
     sourceView.onSelectionFinished = [this]
     {
         renderNow();
-        listenBtn.setToggleState (true, dontSendNotification);
-        proc.setPreviewPlaying (true, true);
+        if (resultAudio != nullptr)
+        {
+            listenBtn.setToggleState (true, dontSendNotification);
+            proc.setPreviewPlaying (true, true);
+        }
     };
 
-    for (auto* id : { "style", "pitchMode", "chops", "division", "semis", "decay", "seed" })
-        proc.apvts.addParameterListener (id, this);
+    // cualquier parametro (menos el largo de captura) re-renderiza
+    for (auto* prm : proc.getParameters())
+        if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (prm))
+            if (withId->paramID != "capLen")
+                proc.apvts.addParameterListener (withId->paramID, this);
 
     proc.previewLoop.store (true);
+    tabCutsBtn.setToggleState (true, dontSendNotification);
+    showTab (0);
     startTimerHz (30);
 }
 
 VaivenEditor::~VaivenEditor()
 {
     stopTimer();
-    for (auto* id : { "style", "pitchMode", "chops", "division", "semis", "decay", "seed" })
-        proc.apvts.removeParameterListener (id, this);
+    for (auto* prm : proc.getParameters())
+        if (auto* withId = dynamic_cast<AudioProcessorParameterWithID*> (prm))
+            if (withId->paramID != "capLen")
+                proc.apvts.removeParameterListener (withId->paramID, this);
     proc.setPreviewPlaying (false, false);
     setLookAndFeel (nullptr);
+}
+
+void VaivenEditor::showTab (int tab)
+{
+    currentTab = tab;
+    for (auto* c : cutsPanel) c->setVisible (tab == 0);
+    for (auto* c : fxPanel)   c->setVisible (tab == 1);
+    tabCutsBtn.setToggleState (tab == 0, dontSendNotification);
+    tabFxBtn.setToggleState   (tab == 1, dontSendNotification);
+    repaint();
 }
 
 void VaivenEditor::paint (Graphics& g)
@@ -522,7 +772,8 @@ void VaivenEditor::paint (Graphics& g)
     g.setColour (ui::dim);
     g.setFont (ui::font (10.5f, true));
     for (auto& c : captions)
-        g.drawText (c.text, c.r, c.j);
+        if (c.panel < 0 || c.panel == currentTab)
+            g.drawText (c.text, c.r, c.j);
 }
 
 void VaivenEditor::resized()
@@ -533,7 +784,7 @@ void VaivenEditor::resized()
     auto header = r.removeFromTop (40);
     capLenBox.setBounds (header.removeFromRight (84).withSizeKeepingCentre (84, 26));
     header.removeFromRight (6);
-    captions.push_back ({ "CAPTURA", header.removeFromRight (62), Justification::centredRight });
+    captions.push_back ({ "CAPTURA", header.removeFromRight (62), Justification::centredRight, -1 });
     header.removeFromRight (10);
     bpmLabel.setBounds (header.removeFromRight (150));
 
@@ -541,58 +792,82 @@ void VaivenEditor::resized()
     auto bar = r.removeFromTop (32);
     prevBtn.setBounds (bar.removeFromLeft (32));
     bar.removeFromLeft (4);
-    presetBox.setBounds (bar.removeFromLeft (340));
+    presetBox.setBounds (bar.removeFromLeft (320));
     bar.removeFromLeft (4);
     nextBtn.setBounds (bar.removeFromLeft (32));
+    bar.removeFromLeft (8);
+    diceBtn.setBounds (bar.removeFromLeft (64));
     captureBtn.setBounds (bar.removeFromRight (190));
 
     r.removeFromTop (8);
-    spectrum.setBounds (r.removeFromTop (96));
+    spectrum.setBounds (r.removeFromTop (90));
     r.removeFromTop (8);
     sourceView.setBounds (r.removeFromTop (150));
     r.removeFromTop (8);
-    resultView.setBounds (r.removeFromTop (80));
-    r.removeFromTop (10);
+    resultView.setBounds (r.removeFromTop (70));
+    r.removeFromTop (8);
 
-    // fila de controles
-    auto row = r;
-    auto left = row.removeFromLeft (200);
-    row.removeFromLeft (16);
-    const int rowH = 46;
-    for (auto [label, box] : { std::pair<const char*, ComboBox*> { "ESTILO", &styleBox },
-                               { "PITCH", &pitchBox }, { "DIVISION", &divisionBox } })
-    {
-        auto cell = left.removeFromTop (rowH);
-        captions.push_back ({ label, cell.removeFromTop (14), Justification::centredLeft });
-        box->setBounds (cell.withTrimmedTop (2).withHeight (28));
-    }
+    auto tabs = r.removeFromTop (28);
+    tabCutsBtn.setBounds (tabs.removeFromLeft (120));
+    tabs.removeFromLeft (6);
+    tabFxBtn.setBounds (tabs.removeFromLeft (120));
+    r.removeFromTop (8);
 
-    auto knobsArea = row.removeFromLeft (288);
-    row.removeFromLeft (16);
-    const int kw = knobsArea.getWidth() / 3;
-    int i = 0; (void) i;
-    for (auto [label, knob] : { std::pair<const char*, Slider*> { "CORTES", &chopsKnob },
-                                { "SEMITONOS", &semisKnob }, { "DECAY", &decayKnob } })
-    {
-        auto cell = knobsArea.removeFromLeft (kw);
-        captions.push_back ({ label, cell.removeFromTop (14), Justification::centred });
-        knob->setBounds (cell.removeFromTop (120));
-        ++i;
-    }
-
-    auto diceArea = row.removeFromLeft (72);
-    row.removeFromLeft (16);
-    captions.push_back ({ "AZAR", diceArea.removeFromTop (14), Justification::centred });
-    diceBtn.setBounds (diceArea.removeFromTop (64).withSizeKeepingCentre (72, 34));
-
-    auto btnRow = row.removeFromTop (34);
+    // columna derecha comun
+    auto right = r.removeFromRight (276);
+    r.removeFromRight (16);
+    auto btnRow = right.removeFromTop (34);
     listenBtn.setBounds (btnRow.removeFromLeft (130));
     btnRow.removeFromLeft (8);
     loopBtn.setBounds (btnRow.removeFromLeft (64));
     btnRow.removeFromLeft (8);
     saveBtn.setBounds (btnRow);
-    row.removeFromTop (10);
-    dragBtn.setBounds (row.removeFromTop (76));
+    right.removeFromTop (10);
+    dragBtn.setBounds (right.removeFromTop (76));
+
+    // ---- panel CORTES (592 de ancho)
+    {
+        auto area = r;
+        auto combos = area.removeFromLeft (288);
+        area.removeFromLeft (16);
+
+        struct C { const char* label; ComboBox* box; };
+        const C grid[4] = { { "ESTILO", &styleBox }, { "LARGO DEL CORTE", &divisionBox }, { "PITCH", &pitchBox }, { "REVERSA", &reverseBox } };
+        for (int i = 0; i < 4; ++i)
+        {
+            const int col = i % 2, row = i / 2;
+            Rectangle<int> cell (combos.getX() + col * 148, combos.getY() + row * 46, 140, 46);
+            captions.push_back ({ grid[i].label, cell.removeFromTop (14), Justification::centredLeft, 0 });
+            grid[i].box->setBounds (cell.withTrimmedTop (2).withHeight (28));
+        }
+        auto toggles = Rectangle<int> (combos.getX(), combos.getY() + 100, 288, 28);
+        edgeBtn.setBounds (toggles.removeFromLeft (140));
+        toggles.removeFromLeft (8);
+        snapBtn.setBounds (toggles.removeFromLeft (140));
+
+        const char* names[4] = { "REPETIC.", "SEMITONOS", "RAMPA", "SENSIB." };
+        Slider* knobs[4] = { &chopsKnob, &semisKnob, &decayKnob, &sensKnob };
+        for (int i = 0; i < 4; ++i)
+        {
+            auto cell = area.removeFromLeft (72);
+            captions.push_back ({ names[i], cell.removeFromTop (14), Justification::centred, 0 });
+            knobs[i]->setBounds (cell.removeFromTop (100));
+        }
+    }
+
+    // ---- panel FX
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            const int col = i % 4, row = i / 4;
+            Rectangle<int> cell (r.getX() + col * 148, r.getY() + row * 62, 140, 56);
+            fxBtn[i].setBounds (cell.removeFromTop (26));
+            fxSlider[i].setBounds (cell.withTrimmedTop (4).withHeight (24));
+        }
+        Rectangle<int> t (r.getX(), r.getY() + 128, 200, 44);
+        captions.push_back ({ "APLICAR LOS FX A", t.removeFromTop (14), Justification::centredLeft, 1 });
+        fxTargetBox.setBounds (t.withTrimmedTop (2).withHeight (28));
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -614,14 +889,17 @@ void VaivenEditor::toggleCapture()
         frozenAudio = snap;
         frozenSampleRate = proc.getSampleRate();
         sourceView.setSampleRate (frozenSampleRate);
-        sourceView.setAudio (frozenAudio);
+        sourceView.clearMarkers();
         sourceView.clearSelection();
+        sourceView.setAudio (frozenAudio);
         sourceView.setHint ("");
         resultView.setAudio (nullptr);
+        resultView.setInfo ({});
         resultAudio = nullptr;
         dragBtn.active = false; dragBtn.repaint();
         captureBtn.setButtonText ("VOLVER A LIVE");
         captureBtn.setToggleState (true, dontSendNotification);
+        refreshMarkers();
     }
     else
     {
@@ -629,7 +907,9 @@ void VaivenEditor::toggleCapture()
         frozenAudio = nullptr;
         resultAudio = nullptr;
         sourceView.clearSelection();
+        sourceView.clearMarkers();
         resultView.setAudio (nullptr);
+        resultView.setInfo ({});
         proc.setPreviewBuffer (nullptr);
         proc.setPreviewPlaying (false, false);
         listenBtn.setToggleState (false, dontSendNotification);
@@ -637,6 +917,33 @@ void VaivenEditor::toggleCapture()
         captureBtn.setButtonText ("CAPTURAR");
         captureBtn.setToggleState (false, dontSendNotification);
     }
+}
+
+void VaivenEditor::refreshMarkers()
+{
+    if (! frozen || frozenAudio == nullptr) return;
+    const int N = frozenAudio->getNumSamples();
+    const float sens = proc.apvts.getRawParameterValue ("sens")->load();
+    const auto on = vaiven::detectOnsets (frozenAudio->getReadPointer (0), frozenAudio->getReadPointer (1), N, frozenSampleRate, sens);
+
+    std::vector<double> norm;
+    for (int o : on) norm.push_back ((double) o / (double) N);
+    sourceView.setAutoMarkers (norm);
+}
+
+vaiven::FxSettings VaivenEditor::readFx() const
+{
+    vaiven::FxSettings s;
+    for (int i = 0; i < 8; ++i)
+    {
+        const String id (vaiven::fxIds()[i]);
+        s.on[i]  = proc.apvts.getRawParameterValue ("fx_" + id + "_on")->load() > 0.5f;
+        s.amt[i] = proc.apvts.getRawParameterValue ("fx_" + id + "_amt")->load();
+    }
+    s.target = (int) proc.apvts.getRawParameterValue ("fxTarget")->load();
+    s.bpm = proc.hostBpm.load();
+    s.sampleRate = frozenSampleRate;
+    return s;
 }
 
 void VaivenEditor::renderNow()
@@ -653,30 +960,43 @@ void VaivenEditor::renderNow()
     src.l.assign (frozenAudio->getReadPointer (0) + s0, frozenAudio->getReadPointer (0) + s1);
     src.r.assign (frozenAudio->getReadPointer (1) + s0, frozenAudio->getReadPointer (1) + s1);
 
+    // puntos activos dentro de la seleccion
+    std::vector<int> points;
+    for (auto& m : sourceView.getMarkers())
+    {
+        const int pos = (int) (m.pos * N);
+        if (m.active && pos > s0 && pos < s1) points.push_back (pos - s0);
+    }
+
     auto getI = [this] (const char* id) { return (int) proc.apvts.getRawParameterValue (id)->load(); };
     auto getF = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
 
     vaiven::Params p;
-    p.style      = (vaiven::Style) getI ("style");
-    p.pitchMode  = (vaiven::PitchMode) getI ("pitchMode");
-    p.numChops   = getI ("chops");
-    p.stepBeats  = vaiven::divisions()[(size_t) jlimit (0, (int) vaiven::divisions().size() - 1, getI ("division"))].beats;
+    p.style       = (vaiven::Style) getI ("style");
+    p.pitchMode   = (vaiven::PitchMode) getI ("pitchMode");
+    p.reverseMode = (vaiven::ReverseMode) getI ("reverseMode");
+    p.numChops    = getI ("chops");
+    p.stepBeats   = vaiven::divisions()[(size_t) jlimit (0, (int) vaiven::divisions().size() - 1, getI ("division"))].beats;
     p.pitchAmount = getF ("semis");
-    p.decay      = getF ("decay");
-    p.seed       = getI ("seed");
-    p.bpm        = proc.hostBpm.load();
-    p.sampleRate = frozenSampleRate;
+    p.decay       = getF ("decay");
+    p.seed        = getI ("seed");
+    p.edgePoint   = getF ("edge") > 0.5f;
+    p.bpm         = proc.hostBpm.load();
+    p.sampleRate  = frozenSampleRate;
 
-    const auto out = vaiven::render (src, p);
-    if (out.size() == 0) return;
-
-    auto buf = std::make_shared<AudioBuffer<float>> (2, (int) out.size());
-    std::copy (out.l.begin(), out.l.end(), buf->getWritePointer (0));
-    std::copy (out.r.begin(), out.r.end(), buf->getWritePointer (1));
+    const auto res = vaiven::renderPoints (src, p, points);
+    auto buf = vaiven::buildFinal (res, readFx());
+    if (buf == nullptr) return;
 
     resultAudio = buf;
+    resultView.setSampleRate (frozenSampleRate);
     resultView.setAudio (buf);
     proc.setPreviewBuffer (buf);
+
+    const double secs = buf->getNumSamples() / frozenSampleRate;
+    const double added = (double) ((int) res.size() - (s1 - s0)) / frozenSampleRate * p.bpm / 60.0;
+    resultView.setInfo ("RESULTADO  " + String (secs, 2) + " s"
+                        + (added > 0.0 ? "   |   +" + String (added, 2) + " beats de cortes" : String()));
 
     dragBtn.active = true;
     dragBtn.repaint();
@@ -692,7 +1012,7 @@ bool VaivenEditor::writeWav (const File& f) const
     WavAudioFormat wav;
     std::unique_ptr<AudioFormatWriter> w (wav.createWriterFor (fos.get(), frozenSampleRate, 2, 24, {}, 0));
     if (w == nullptr) return false;
-    fos.release();   // el writer ahora es dueno del stream
+    fos.release();
     return w->writeFromAudioSampleBuffer (*resultAudio, 0, resultAudio->getNumSamples());
 }
 
@@ -714,7 +1034,7 @@ File VaivenEditor::prepareDragFile()
 void VaivenEditor::saveWavAs()
 {
     if (resultAudio == nullptr) return;
-    chooser = std::make_unique<FileChooser> ("Guardar chop como WAV",
+    chooser = std::make_unique<FileChooser> ("Guardar como WAV",
                   File::getSpecialLocation (File::userMusicDirectory).getChildFile ("Vaiven_chop.wav"), "*.wav");
     chooser->launchAsync (FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles
                               | FileBrowserComponent::warnAboutOverwriting,
@@ -733,6 +1053,7 @@ void VaivenEditor::timerCallback()
     const String t = "HOST  " + String (bpm, 1) + " BPM";
     if (t != lastBpmText) { lastBpmText = t; bpmLabel.setText (t, dontSendNotification); }
     sourceView.setBpm (bpm);
+    sourceView.setSnap (proc.apvts.getRawParameterValue ("snap")->load() > 0.5f);
 
     if (! frozen)
     {
@@ -743,9 +1064,16 @@ void VaivenEditor::timerCallback()
             sourceView.setAudio (proc.grabRecent (proc.getCaptureSeconds()));
         }
     }
-    else if (needsRender.exchange (false))
+    else
     {
-        renderNow();
+        if (needsMarkers.exchange (false)) refreshMarkers();
+        if (needsRender.exchange (false))
+        {
+            renderNow();
+            // si estaba escuchando, que arranque de nuevo con el cambio
+            if (resultAudio != nullptr && listenBtn.getToggleState())
+                proc.setPreviewPlaying (true, true);
+        }
     }
 
     const bool playing = proc.previewOn.load();

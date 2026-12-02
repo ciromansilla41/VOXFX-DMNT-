@@ -8,29 +8,47 @@ juce::AudioProcessorValueTreeState::ParameterLayout VaivenProcessor::createLayou
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
 
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "style", 1 }, "Estilo",
-        StringArray { "Vaiven", "Stutter", "Reverse Echo", "Reverse Swell", "Shuffle", "Gate Chop" }, 0));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "style", 2 }, "Estilo",
+        StringArray { "Tartamudeo", "Eco final", "Reversa", "Vaiven", "Shuffle", "Gate" }, 0));
 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "pitchMode", 1 }, "Pitch",
         StringArray { "Normal", "Arriba", "Abajo", "Escalera arriba", "Escalera abajo", "Alternado", "Aleatorio" }, 0));
 
-    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "chops", 1 }, "Cortes", 1, 32, 8));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "reverseMode", 1 }, "Reversa",
+        StringArray { "Ninguna", "Alternadas", "Ultima", "Todas" }, 0));
+
+    layout.add (std::make_unique<AudioParameterInt> (ParameterID { "chops", 2 }, "Repeticiones", 1, 16, 4));
 
     StringArray divNames;
     for (auto& d : vaiven::divisions()) divNames.add (d.name);
-    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "division", 1 }, "Division", divNames, 2));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "division", 1 }, "Largo del corte", divNames, 2));
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "semis", 1 }, "Semitonos",
         NormalisableRange<float> (1.0f, 24.0f, 1.0f), 12.0f));
 
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "decay", 1 }, "Decay",
-        NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.4f));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "decay", 1 }, "Rampa de volumen",
+        NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.2f));
 
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { "seed", 1 }, "Semilla", 1, 999, 1));
 
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "capLen", 1 }, "Captura",
         StringArray { "4 s", "8 s", "16 s", "30 s" }, 1));
 
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "sens", 1 }, "Sensibilidad marcadores",
+        NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.55f));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "snap", 1 }, "Iman a marcadores", true));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "edge", 1 }, "Corte en el borde", true));
+
+    // FX finales
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { "fxTarget", 1 }, "FX aplican a",
+        StringArray { "Todo", "Solo los cortes", "Solo la voz original" }, 1));
+    for (int i = 0; i < 8; ++i)
+    {
+        const String id (vaiven::fxIds()[i]), label (vaiven::fxLabels()[i]);
+        layout.add (std::make_unique<AudioParameterBool> (ParameterID { "fx_" + id + "_on", 1 }, label, false));
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "fx_" + id + "_amt", 1 }, label + " cantidad",
+            NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f));
+    }
     return layout;
 }
 
@@ -224,10 +242,14 @@ void VaivenProcessor::applyPreset (int index)
 
     setParamPlain ("style", (float) (int) pr.style);
     setParamPlain ("pitchMode", (float) (int) pr.pitch);
+    setParamPlain ("reverseMode", (float) (int) pr.rev);
     setParamPlain ("chops", (float) pr.chops);
     setParamPlain ("division", (float) divIdx);
     setParamPlain ("semis", (float) pr.semis);
     setParamPlain ("decay", pr.decay);
+    setParamPlain ("fxTarget", (float) pr.fxTarget);
+    for (int i = 0; i < 8; ++i)
+        setParamPlain ("fx_" + juce::String (vaiven::fxIds()[i]) + "_on", (pr.fxMask >> i) & 1u ? 1.0f : 0.0f);
 }
 
 juce::AudioProcessorEditor* VaivenProcessor::createEditor()
